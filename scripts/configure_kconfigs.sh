@@ -59,11 +59,7 @@ cd common
     # 4. INTEGRATE COMBINED KCONFIG FRAGMENT
     if [ -s "$COMBINED_FRAG" ]; then
         
-        if [ "$ENABLE_NOMOUNT" = "true" ]; then
-            echo ">>> Dynamically wiring NoMount hooks into VFS tree..."
-            grep -q "nomount" fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT)		+= nomount/' >> fs/Makefile
-            grep -q "nomount" fs/Kconfig || echo 'source "fs/nomount/Kconfig"' >> fs/Kconfig
-        fi
+        # Prism hookless patch already wires fs/nomount.o into fs/Makefile and fs/Kconfig
 
         case "$BASE_VER" in
             5.10)
