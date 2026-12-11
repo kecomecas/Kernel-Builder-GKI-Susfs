@@ -472,9 +472,54 @@ jobs:
           else
             export SUSFS_ON="false"
           fi
+          save_ckpt() {
+            local dir="$1"
+            rm -rf "$dir" && mkdir -p "$dir"
+            (
+              cd "$COMMON_KERNEL_FOLDER"
+              git diff --binary > "$dir/tracked.patch"
+              git ls-files --others --exclude-standard | LC_ALL=C sort > "$dir/untracked.list"
+            )
+          }
+          restore_ckpt() {
+            local dir="$1"
+            (
+              cd "$COMMON_KERNEL_FOLDER"
+              git ls-files --others --exclude-standard | LC_ALL=C sort > "$dir/untracked_now.list"
+              LC_ALL=C comm -13 "$dir/untracked.list" "$dir/untracked_now.list" | while IFS= read -r f; do
+                [ -n "$f" ] && rm -rf -- "$f"
+              done
+              git checkout -- .
+              [ -s "$dir/tracked.patch" ] && git apply --whitespace=nowarn "$dir/tracked.patch"
+            )
+            rm -rf "$dir"
+          }
+
           bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" hookless
-          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" pathhide
-          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" ghost
+
+          PRISM_PATHHIDE=false
+          save_ckpt /tmp/nm_ckpt_ph
+          if bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" pathhide; then
+            PRISM_PATHHIDE=true
+            rm -rf /tmp/nm_ckpt_ph
+          else
+            echo "::warning::pathhide did not fit $BASE_VER cleanly at fuzz 0; reverting pathhide and keeping hookless + SUSFS."
+            restore_ckpt /tmp/nm_ckpt_ph
+          fi
+
+          PRISM_GHOST=false
+          save_ckpt /tmp/nm_ckpt_gh
+          if bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" ghost; then
+            PRISM_GHOST=true
+            rm -rf /tmp/nm_ckpt_gh
+          else
+            echo "::warning::ghost did not fit $BASE_VER cleanly at fuzz 0; reverting ghost and keeping hookless + SUSFS."
+            restore_ckpt /tmp/nm_ckpt_gh
+            rm -f "$COMMON_KERNEL_FOLDER/.nomount_statfs_state"
+          fi
+
+          echo "PRISM_PATHHIDE=$PRISM_PATHHIDE" >> "$GITHUB_ENV"
+          echo "PRISM_GHOST=$PRISM_GHOST" >> "$GITHUB_ENV"
           bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" record-version
 
       - name: Integrate SUSFS common-side (Stock NoMount OFF)
@@ -529,9 +574,17 @@ jobs:
 
           # Allow unlisted newer-sublevel hunks to go through susfs_patch_surgery.py
           sed -i '/^gate()/,/^}/s/exit 1/return 0/' "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_susfs_kernel.sh"
+          if grep -q "tlb_gather_mmu_vma" "$COMMON_KERNEL_FOLDER/mm/rmap.c"; then
+            sed -i 's|--drop security/selinux/selinuxfs.c|--drop security/selinux/selinuxfs.c --drop mm/rmap.c|' "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_susfs_kernel.sh"
+          fi
           bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_susfs_kernel.sh" all
-          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" postsusfs
-          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" verify hookless pathhide ghost
+          if [ "${PRISM_GHOST:-false}" = "true" ]; then
+            bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" postsusfs
+          fi
+          VERIFY_LAYERS="hookless"
+          [ "${PRISM_PATHHIDE:-false}" = "true" ] && VERIFY_LAYERS="$VERIFY_LAYERS pathhide"
+          [ "${PRISM_GHOST:-false}" = "true" ] && VERIFY_LAYERS="$VERIFY_LAYERS ghost"
+          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" verify $VERIFY_LAYERS
           # Kleaf check_defconfig: configure_kconfigs.sh injects CONFIG_NOMOUNT=y via custom_fragment
           sed -i '/^CONFIG_NOMOUNT=/d' "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
 

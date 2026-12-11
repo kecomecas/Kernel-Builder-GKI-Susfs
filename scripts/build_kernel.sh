@@ -199,7 +199,10 @@ import glob, os, sys
 
 stg_path = "common/android/abi_gki_aarch64.stg"
 sym_files = []
-for pat in ("out/dist/vmlinux.symvers", "out/**/Module.symvers", "out/**/vmlinux.symvers", "bazel-bin/**/Module.symvers"):
+search_pats = ["out/dist/vmlinux.symvers", "out/**/Module.symvers", "out/**/vmlinux.symvers"]
+if os.path.isdir("bazel-bin"):
+    search_pats.append(os.path.join(os.path.realpath("bazel-bin"), "**", "Module.symvers"))
+for pat in search_pats:
     for p in glob.glob(pat, recursive=True):
         if os.path.isfile(p) and p not in sym_files:
             sym_files.append(p)

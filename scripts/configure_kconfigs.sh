@@ -37,6 +37,10 @@ cd common
         6.1|6.6|6.12)
             echo ">>> Disabling strict ABI mode in BUILD.bazel for $BASE_VER..."
             sed -i -E 's/(["\x27]?kmi_symbol_list_strict_mode["\x27]?[[:space:]]*[:=][[:space:]]*)True/\1False/g' BUILD.bazel 2>/dev/null || true
+            if [ -f "../build/kernel/kleaf/common_kernels.bzl" ]; then
+                echo ">>> Disabling Kleaf strict check_defconfig in common_kernels.bzl..."
+                sed -i 's/"minimized"/"disabled"/g; s/"match"/"disabled"/g' ../build/kernel/kleaf/common_kernels.bzl 2>/dev/null || true
+            fi
             ;;
         *)
             echo ">>> No strict mode sed required for $BASE_VER."
