@@ -63,7 +63,12 @@ if [ "$BASE_VER" != "5.10" ] && [ -f "tools/bazel" ]; then
     fi
     
     # Enforce standard sandboxing, disable trimming dynamically, and inject MAKEFLAGS
+    LTO_FLAGS=""
+    if [ "$ENABLE_NET_OPTS" = "true" ]; then
+        LTO_FLAGS="--lto=full"
+    fi
     tools/bazel run --config=stamp \
+      $LTO_FLAGS \
       $TRIM_FLAGS \
       --action_env=SOURCE_DATE_EPOCH="$OFFICIAL_DATE" \
       --action_env=KBUILD_BUILD_TIMESTAMP="$BUILD_TIMESTAMP" \

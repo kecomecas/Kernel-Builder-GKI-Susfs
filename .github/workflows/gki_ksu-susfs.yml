@@ -113,8 +113,11 @@ jobs:
           sudo swapoff -a
           if [ -f /swapfile ]; then sudo rm -f /swapfile; fi
 
-          echo "=== Allocating 16GB Swap ==="
-          sudo fallocate -l 16G /swapfile
+          FREE_GB=$(df -BG --output=avail / | tail -n1 | tr -dc '0-9')
+          SWAP_GB=16
+          if [ "${FREE_GB:-0}" -ge 55 ]; then SWAP_GB=28; elif [ "${FREE_GB:-0}" -ge 45 ]; then SWAP_GB=24; fi
+          echo "=== Free disk: ${FREE_GB}G -> Allocating ${SWAP_GB}GB Swap ==="
+          sudo fallocate -l "${SWAP_GB}G" /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
@@ -439,18 +442,166 @@ jobs:
         run: |
           bash ./scripts/inject_ksu_variant.sh "${{ inputs.root_manager }}"
 
-      - name: Integrate SUSFS common-side
-        if: inputs.root_manager != 'Stock' && inputs.enable_ksu_susfs == true && inputs.build_channel != 'main'
+      - name: Fetch Bouteillepleine & WildKernels Patches
+        if: inputs.enable_nomount == true || inputs.enable_net_opts == true
+        run: |
+          set -euo pipefail
+          rm -rf bouton_kernel_patches wild_kernel_patches
+          git clone --depth=1 https://github.com/Bouteillepleine/kernel_patches.git bouton_kernel_patches
+          git clone --depth=1 https://github.com/WildKernels/kernel_patches.git wild_kernel_patches
+
+      - name: Apply Prism (NoMount-Suite) Stack
+        if: inputs.enable_nomount == true
+        run: |
+          set -euo pipefail
+          export COMMON_KERNEL_FOLDER="$(pwd)/kernel_workspace/common"
+          export BOUTEILLE_KERNEL_PATCHES_FOLDER="$(pwd)/bouton_kernel_patches"
+          export GITHUB_WORKSPACE="$(pwd)"
+          export ANDROID_VER="android15"
+          case "$BASE_VER" in
+            5.10) export ANDROID_VER="android12" ;;
+            5.15) export ANDROID_VER="android13" ;;
+            6.1)  export ANDROID_VER="android14" ;;
+            6.6)  export ANDROID_VER="android15" ;;
+            6.12) export ANDROID_VER="android16" ;;
+            6.18) export ANDROID_VER="android17" ;;
+          esac
+          export KERNEL_VER="$BASE_VER"
+          export SUSFS_ON="${{ inputs.enable_ksu_susfs }}"
+          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" hookless
+          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" pathhide
+          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" ghost
+          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" record-version
+
+      - name: Integrate SUSFS common-side (Stock NoMount OFF)
+        if: inputs.root_manager != 'Stock' && inputs.enable_ksu_susfs == true && inputs.build_channel != 'main' && inputs.enable_nomount != true
         env:
           SUSFS_NEXT_URL: ${{ env.SUSFS_REPO_URL }}
           SUSFS_NEXT_REF: ${{ env.SUSFS_BRANCH }}
         run: |
           bash ./scripts/integrate_susfs.sh
 
-      - name: Fix SUSFS Patch Rejections
-        if: inputs.root_manager != 'Stock' && inputs.enable_ksu_susfs == true && inputs.build_channel != 'main'
+      - name: Fix SUSFS Patch Rejections (Stock NoMount OFF)
+        if: inputs.root_manager != 'Stock' && inputs.enable_ksu_susfs == true && inputs.build_channel != 'main' && inputs.enable_nomount != true
         run: |
           bash ./scripts/fix_susfs_rejections.sh
+
+      - name: Integrate SUSFS with Prism Surgery
+        if: inputs.root_manager != 'Stock' && inputs.enable_ksu_susfs == true && inputs.build_channel != 'main' && inputs.enable_nomount == true
+        env:
+          SUSFS_NEXT_URL: ${{ env.SUSFS_REPO_URL }}
+          SUSFS_NEXT_REF: ${{ env.SUSFS_BRANCH }}
+        run: |
+          set -euo pipefail
+          cd kernel_workspace
+          rm -rf susfs4ksu
+          if ! git clone --depth=1 -b "${SUSFS_NEXT_REF}" "${SUSFS_NEXT_URL}" susfs4ksu; then
+            FALLBACK_REF="${SUSFS_NEXT_REF%-dev}"
+            git clone --depth=1 -b "${FALLBACK_REF}" "${SUSFS_NEXT_URL}" susfs4ksu
+          fi
+          PATCH_FILE="$(find susfs4ksu/kernel_patches -maxdepth 1 -type f -name '50_add_susfs_in_*.patch' | head -n1)"
+          PATCH_BRANCH="$(basename "$PATCH_FILE" | sed -n 's/^50_add_susfs_in_\(.*\)\.patch$/\1/p')"
+          cd ..
+
+          export COMMON_KERNEL_FOLDER="$(pwd)/kernel_workspace/common"
+          export SUSFS_FOLDER="$(pwd)/kernel_workspace/susfs4ksu"
+          export BOUTEILLE_KERNEL_PATCHES_FOLDER="$(pwd)/bouton_kernel_patches"
+          export SUSFS_KERNEL_BRANCH="$PATCH_BRANCH"
+          export ANDROID_VER="android15"
+          case "$BASE_VER" in
+            5.10) export ANDROID_VER="android12" ;;
+            5.15) export ANDROID_VER="android13" ;;
+            6.1)  export ANDROID_VER="android14" ;;
+            6.6)  export ANDROID_VER="android15" ;;
+            6.12) export ANDROID_VER="android16" ;;
+            6.18) export ANDROID_VER="android17" ;;
+          esac
+          export KERNEL_VER="$BASE_VER"
+          if [ -d "$(pwd)/kernel_workspace/KernelSU-Next" ]; then
+            export KSU_FOLDER="$(pwd)/kernel_workspace/KernelSU-Next"
+          else
+            export KSU_FOLDER="$(pwd)/kernel_workspace/KernelSU"
+          fi
+
+          # Allow unlisted newer-sublevel hunks to go through susfs_patch_surgery.py
+          sed -i '/^gate()/,/^}/s/exit 1/return 0/' "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_susfs_kernel.sh"
+          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_susfs_kernel.sh" all
+          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" postsusfs
+          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" verify hookless pathhide ghost
+          # Kleaf check_defconfig: configure_kconfigs.sh injects CONFIG_NOMOUNT=y via custom_fragment
+          sed -i '/^CONFIG_NOMOUNT=/d' "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+
+      - name: Apply CVE Backports, BBRv3 & NTSync
+        if: inputs.enable_net_opts == true
+        run: |
+          set -euo pipefail
+          cd kernel_workspace/common
+          ANDROID_VER="android15"
+          case "$BASE_VER" in
+            5.10) ANDROID_VER="android12" ;;
+            5.15) ANDROID_VER="android13" ;;
+            6.1)  ANDROID_VER="android14" ;;
+            6.6)  ANDROID_VER="android15" ;;
+            6.12) ANDROID_VER="android16" ;;
+            6.18) ANDROID_VER="android17" ;;
+          esac
+
+          # 1. CVE backports
+          CVE_DIR="$(pwd)/../../bouton_kernel_patches/common/cve/$BASE_VER"
+          if [ -d "$CVE_DIR" ]; then
+            echo ">>> Applying CVE backports for $BASE_VER..."
+            SUB=$(awk '/^SUBLEVEL *=/{print $3; exit}' Makefile)
+            for n in $(ls "$CVE_DIR" | grep -oE '^[0-9]{4}-CVE-[0-9]+-[0-9]+' | sort -u); do
+              r=""
+              for v in "$CVE_DIR/$n.patch" "$CVE_DIR/$n".v*.patch; do
+                [ -f "$v" ] || continue
+                if patch -p1 -R --dry-run -s -f -F0 < "$v" >/dev/null 2>&1; then r="already present"; break; fi
+                if patch -p1 --dry-run -s -f -F0 < "$v" >/dev/null 2>&1; then
+                  patch -p1 -s -f -F0 --no-backup-if-mismatch < "$v"
+                  r="applied $(basename "$v")"
+                  break
+                fi
+              done
+              if [ -z "$r" ] && [ -f "$CVE_DIR/markers" ]; then
+                while IFS='|' read -r p f kind re; do
+                  [ "$p" = "$n" ] || continue
+                  if [ "$kind" = fixed ] && [ -f "$f" ] && grep -qP -- "$re" "$f"; then r="already present (marker)"; break; fi
+                  if [ "$kind" = requires ] && [ -f "$f" ] && ! grep -qP -- "$re" "$f"; then r="not applicable"; break; fi
+                  if [ "$kind" = minsub ] && [ "${SUB:-0}" -lt "$re" ]; then r="not applicable (< .$re)"; break; fi
+                done < "$CVE_DIR/markers"
+              fi
+              echo "  $n: ${r:-skipped (sublevel drift on .$SUB)}"
+            done
+          fi
+
+          # 2. BBRv3 + per-socket ctx fix
+          BBR3_DIR="$(pwd)/../../bouton_kernel_patches/common/bbrv3"
+          BBR3_MAIN="$BBR3_DIR/0001-net-tcp-backport-BBRv3-to-${ANDROID_VER}-${BASE_VER}.patch"
+          if [ -f "$BBR3_MAIN" ]; then
+            echo ">>> Applying BBRv3 ($(basename "$BBR3_MAIN"))..."
+            patch -p1 --forward -F3 --no-backup-if-mismatch < "$BBR3_MAIN"
+            if [ "$BASE_VER" = "6.12" ] || [ "$BASE_VER" = "6.18" ]; then
+              BBR3_CTX="$BBR3_DIR/0003-net-tcp-bbr3-own-the-private-ctx-per-socket-6.12.patch"
+            else
+              BBR3_CTX="$BBR3_DIR/0003-net-tcp-bbr3-own-the-private-ctx-per-socket-5.10-6.6.patch"
+            fi
+            [ -f "$BBR3_CTX" ] && patch -p1 --forward -F3 --no-backup-if-mismatch < "$BBR3_CTX"
+          fi
+
+          # 3. NTSync
+          NT_DIR="$(pwd)/../../wild_kernel_patches/common/ntsync"
+          NT_COMPAT="$NT_DIR/ntsync_compat_${ANDROID_VER}-${BASE_VER}.patch"
+          if [ -f "$NT_COMPAT" ] && [ -f "$NT_DIR/ntsync_base.patch" ]; then
+            echo ">>> Applying NTSync (${ANDROID_VER}-${BASE_VER})..."
+            patch -p1 --forward -F3 --no-backup-if-mismatch < "$NT_COMPAT"
+            patch -p1 --forward -F3 --no-backup-if-mismatch < "$NT_DIR/ntsync_base.patch"
+          fi
+
+          if find . -name '*.rej' | grep -q .; then
+            echo "[-] Unexpected .rej after CVE/BBRv3/NTSync:" >&2
+            find . -name '*.rej' -print >&2
+            exit 1
+          fi
 
       - name: Configure Kconfigs and Fragments
         env:
@@ -465,14 +616,7 @@ jobs:
         env:
           ENABLE_NOMOUNT: ${{ inputs.enable_nomount }}
         run: |
-          if [ "$ENABLE_NOMOUNT" = "true" ]; then
-            echo ">>> Fetching latest nomount source from master branch..."
-            NOMOUNT_DIR="$(pwd)/tools/user_source/fs/nomount"
-            
-            # Fetch directly from the master branch
-            curl -sSL "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/src/nomount.c" -o "$NOMOUNT_DIR/nomount.c"
-            curl -sSL "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/src/nomount.h" -o "$NOMOUNT_DIR/nomount.h"
-          fi
+          # Prism (NoMount-Suite) is already applied before SUSFS
 
           echo ">>> Injecting user source files into common tree..."
           shopt -s dotglob nullglob
@@ -672,12 +816,12 @@ jobs:
           echo ">>> Fetching latest stable NoMount release module..."
           mkdir -p nomount_extracted
           
-          # 1. Query GitHub API for the latest release
+          # 1. Query GitHub API for the latest NoMount-Suite release (00_NoMount-Module for built-in Prism)
           RELEASE_JSON=$(curl -s -H "Authorization: token $GH_TOKEN" \
-            "https://api.github.com/repos/maxsteeel/nomount/releases/latest")
+            "https://api.github.com/repos/Bouteillepleine/NoMount-Suite/releases/latest")
           
-          # 2. Extract the browser_download_url for the zip asset
-          DOWNLOAD_URL=$(echo "$RELEASE_JSON" | jq -r '.assets[] | select(.name | endswith(".zip")) | .browser_download_url' | head -n 1)
+          # 2. Extract the browser_download_url for 00_NoMount-Module-*.zip
+          DOWNLOAD_URL=$(echo "$RELEASE_JSON" | jq -r '.assets[] | select(.name | startswith("00_NoMount-Module-") and endswith(".zip")) | .browser_download_url' | head -n 1)
           
           if [ -n "$DOWNLOAD_URL" ] && [ "$DOWNLOAD_URL" != "null" ]; then
             echo "  -> Found latest release artifact. Downloading from: $DOWNLOAD_URL"

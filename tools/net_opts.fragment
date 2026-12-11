@@ -1,9 +1,4 @@
 # tools/net_opts.fragment
-# ==============================================================================
-# CUSTOM ADVANCED CONFIGS
-# Instructions: Uncomment (remove the '# ') to enable a specific configuration.
-# ==============================================================================
-
 # --- CORE WIREGUARD ---
 CONFIG_WIREGUARD=y
 CONFIG_NETFILTER_XT_MATCH_HASHLIMIT=y
@@ -20,9 +15,13 @@ CONFIG_IP_NF_IPTABLES=y
 CONFIG_IP6_NF_IPTABLES=y
 CONFIG_NETFILTER_XT_MATCH_HL=y
 
-# --- LATENCY & THROUGHPUT OPTIMIZATIONS ---
+# --- BBRv3 (default) ---
 CONFIG_TCP_CONG_ADVANCED=y
-CONFIG_TCP_CONG_BBR=y
+# CONFIG_TCP_CONG_BBR is not set
+CONFIG_TCP_CONG_BBR3=y
+# CONFIG_DEFAULT_CUBIC is not set
+# CONFIG_DEFAULT_BBR is not set
+CONFIG_DEFAULT_BBR3=y
 
 # --- QUEUING & SCHEDULERS ---
 CONFIG_NET_SCHED=y
@@ -30,5 +29,12 @@ CONFIG_NET_SCH_FQ=y
 CONFIG_NET_SCH_FQ_CODEL=y
 CONFIG_NET_SCH_CAKE=y
 
-# --- VIRTUAL NETWORKS & NOMOUNT ---
+# --- 300HZ, MGLRU & NTSYNC ---
+CONFIG_HZ_300=y
+# CONFIG_HZ_250 is not set
+CONFIG_LRU_GEN=y
+CONFIG_LRU_GEN_ENABLED=y
+CONFIG_NTSYNC=y
+
+# --- VIRTUAL NETWORKS ---
 CONFIG_DUMMY=y

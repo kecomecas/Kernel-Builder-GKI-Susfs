@@ -1,2 +1,3 @@
 # tools/nomount.fragment
 CONFIG_NOMOUNT=y
+# CONFIG_KSU_SUSFS_OPEN_REDIRECT is not set
