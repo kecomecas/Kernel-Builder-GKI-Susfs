@@ -188,5 +188,122 @@ if [ "$ENABLE_NOMOUNT" = "true" ] || [ "$ENABLE_NET_OPTS" = "true" ]; then
     echo "::endgroup::"
 fi
 
+# --- KMI / ABI COMPATIBILITY CHECK ---
+echo "::group::KMI / ABI Compatibility Check"
+echo "=============================================="
+echo " KMI / ABI COMPATIBILITY CHECK                "
+echo "=============================================="
+
+python3 - << 'PYEOF'
+import glob, os, sys
+
+stg_path = "common/android/abi_gki_aarch64.stg"
+sym_files = []
+for pat in ("out/dist/vmlinux.symvers", "out/**/Module.symvers", "out/**/vmlinux.symvers", "bazel-bin/**/Module.symvers"):
+    for p in glob.glob(pat, recursive=True):
+        if os.path.isfile(p) and p not in sym_files:
+            sym_files.append(p)
+
+if not os.path.isfile(stg_path):
+    print(f"[i] Stock ABI file {stg_path} not found; skipping KMI CRC check.")
+    sys.exit(0)
+if not sym_files:
+    print("[!] WARN: No Module.symvers / vmlinux.symvers found; skipping KMI CRC check.")
+    sys.exit(0)
+
+has_full_symvers = any(os.path.basename(p) == "Module.symvers" for p in sym_files)
+built = {}
+for sf in sym_files:
+    with open(sf, "r", errors="replace") as fh:
+        for line in fh:
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[0].startswith("0x"):
+                built[parts[1]] = int(parts[0], 16)
+
+print(f">>> Built symbol tables: {', '.join(sym_files)} ({len(built)} symbols)")
+
+all_syms = {}
+iface_ids = set()
+in_elf = False
+in_iface = False
+cur = {}
+
+with open(stg_path, "r", errors="replace") as fh:
+    for line in fh:
+        s = line.strip()
+        if s == "elf_symbol {":
+            in_elf = True
+            cur = {}
+        elif s == "interface {":
+            in_iface = True
+        elif s == "}":
+            if in_elf:
+                if cur.get("defined") and "id" in cur and "name" in cur and "crc" in cur:
+                    all_syms[cur["id"]] = (cur["name"], cur["crc"])
+                in_elf = False
+            elif in_iface:
+                in_iface = False
+        elif in_elf:
+            if s.startswith("id: "):
+                cur["id"] = s.split(": ", 1)[1]
+            elif s.startswith("name: "):
+                cur["name"] = s.split(": ", 1)[1].strip('"')
+            elif s == "is_defined: true":
+                cur["defined"] = True
+            elif s.startswith("crc: "):
+                cur["crc"] = int(s.split(": ", 1)[1], 16)
+        elif in_iface and s.startswith("symbol_id: "):
+            iface_ids.add(s.split(": ", 1)[1])
+
+expected = {name: crc for sid, (name, crc) in all_syms.items() if (not iface_ids or sid in iface_ids)}
+if not expected:
+    print(f"[!] WARN: Could not parse symbols from {stg_path}.")
+    sys.exit(0)
+
+mismatches = []
+missing = []
+matched = 0
+for name, exp_crc in expected.items():
+    got_crc = built.get(name)
+    if got_crc is None:
+        missing.append(name)
+    elif got_crc != exp_crc:
+        mismatches.append((name, exp_crc, got_crc))
+    else:
+        matched += 1
+
+print(f"    Stock GKI ABI symbols: {len(expected)}")
+print(f"    Matched              : {matched}/{len(expected)}")
+print(f"    CRC Mismatches       : {len(mismatches)}")
+print(f"    Missing from symvers : {len(missing)}")
+
+for name, exp_crc, got_crc in mismatches[:25]:
+    print(f"  [ FAIL ] CRC mismatch: {name} (expected 0x{exp_crc:08x}, got 0x{got_crc:08x})")
+if missing:
+    tag = "FAIL" if has_full_symvers else "INFO"
+    for name in missing[:15]:
+        print(f"  [ {tag} ] Not in loaded symvers: {name}")
+
+summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+if summary_path:
+    with open(summary_path, "a") as sfh:
+        sfh.write("### KMI / ABI Compatibility Check\n")
+        sfh.write(f"- **Stock symbols checked:** {len(expected)}\n")
+        sfh.write(f"- **Matched:** {matched}\n")
+        sfh.write(f"- **CRC mismatches:** {len(mismatches)}\n")
+        sfh.write(f"- **Missing from loaded symvers:** {len(missing)}\n\n")
+
+if mismatches:
+    print("[-] ERROR: KMI CRC mismatch detected! Vendor modules may fail to load.", file=sys.stderr)
+    sys.exit(1)
+if has_full_symvers and missing:
+    print("[-] ERROR: Missing KMI symbols detected in Module.symvers!", file=sys.stderr)
+    sys.exit(1)
+print("[ PASS ] KMI ABI check passed (0 CRC mismatches).")
+PYEOF
+
+echo "=============================================="
+echo "::endgroup::"
+
 cd ..
 echo ">>> Build execution loop completed"
