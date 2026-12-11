@@ -100,11 +100,11 @@ jobs:
         uses: jlumbroso/free-disk-space@main
         with:
           preinstalled-runtimes: true
-          android: false
+          android: true
           dotnet: true
           haskell: false
           large-packages: false
-          docker-images: false
+          docker-images: true
           swap-storage: false
 
       - name: Create Manual 16GB Swap File
@@ -115,7 +115,7 @@ jobs:
 
           FREE_GB=$(df -BG --output=avail / | tail -n1 | tr -dc '0-9')
           SWAP_GB=16
-          if [ "${FREE_GB:-0}" -ge 55 ]; then SWAP_GB=28; elif [ "${FREE_GB:-0}" -ge 45 ]; then SWAP_GB=24; fi
+          if [ "${FREE_GB:-0}" -ge 65 ]; then SWAP_GB=20; fi
           echo "=== Free disk: ${FREE_GB}G -> Allocating ${SWAP_GB}GB Swap ==="
           sudo fallocate -l "${SWAP_GB}G" /swapfile
           sudo chmod 600 /swapfile
@@ -467,7 +467,11 @@ jobs:
             6.18) export ANDROID_VER="android17" ;;
           esac
           export KERNEL_VER="$BASE_VER"
-          export SUSFS_ON="${{ inputs.enable_ksu_susfs }}"
+          if [ "${{ inputs.root_manager }}" != "Stock" ] && [ "${{ inputs.enable_ksu_susfs }}" = "true" ] && [ "${{ inputs.build_channel }}" != "main" ]; then
+            export SUSFS_ON="true"
+          else
+            export SUSFS_ON="false"
+          fi
           bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" hookless
           bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" pathhide
           bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" ghost
@@ -593,8 +597,13 @@ jobs:
           NT_COMPAT="$NT_DIR/ntsync_compat_${ANDROID_VER}-${BASE_VER}.patch"
           if [ -f "$NT_COMPAT" ] && [ -f "$NT_DIR/ntsync_base.patch" ]; then
             echo ">>> Applying NTSync (${ANDROID_VER}-${BASE_VER})..."
-            patch -p1 --forward -F3 --no-backup-if-mismatch < "$NT_COMPAT"
             patch -p1 --forward -F3 --no-backup-if-mismatch < "$NT_DIR/ntsync_base.patch"
+            patch -p1 --forward -F3 --no-backup-if-mismatch < "$NT_COMPAT"
+          fi
+
+          # 4. ECN + TCP FastOpen defaults without conflicting Kconfig hunks
+          if [ -f net/ipv4/tcp_ipv4.c ]; then
+            sed -i 's/sysctl_tcp_ecn = 2;/sysctl_tcp_ecn = 1;/; s/sysctl_tcp_fastopen = TFO_CLIENT_ENABLE;/sysctl_tcp_fastopen = 3;/' net/ipv4/tcp_ipv4.c || true
           fi
 
           if find . -name '*.rej' | grep -q .; then
@@ -629,6 +638,9 @@ jobs:
           else
             echo "  -> No files found in tools/user_source/ to inject."
           fi
+          if [ "$ENABLE_NOMOUNT" = "true" ]; then
+            rm -rf kernel_workspace/common/fs/nomount
+          fi
           
           echo ">>> Source injection phase complete."
         shell: bash
@@ -650,6 +662,10 @@ jobs:
 
               for patch_file in "${patches[@]}"; do
                 filename=$(basename "$patch_file")
+                if [[ "$filename" == "${BASE_VER}-network-optimizations.patch" ]]; then
+                  echo "  -> [SKIP] $filename superseded by BBRv3 + net_opts.fragment."
+                  continue
+                fi
                 
                 # Condition 1: Exact BASE_VER match (e.g., 6.1-0001-fix.patch)
                 if [[ "$filename" == "${BASE_VER}-"* ]]; then
@@ -793,6 +809,7 @@ jobs:
       - name: Fetch Matching Manager APK
         if: inputs.root_manager != 'Stock' && inputs.enable_ksu_susfs == true
         id: fetch_manager
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VARIANT: ${{ inputs.root_manager }}
@@ -852,4 +869,4 @@ jobs:
         with:
           name: ${{ inputs.root_manager }}-Manager
           path: manager_apk/*.apk
-          if-no-files-found: error
+          if-no-files-found: warn
