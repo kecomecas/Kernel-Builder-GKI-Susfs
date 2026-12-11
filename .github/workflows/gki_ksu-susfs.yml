@@ -677,34 +677,6 @@ jobs:
             fi
           fi
 
-          # 6. Baseband Guard (BBG LSM - materialized inside security/baseband-guard for Bazel sandbox)
-          echo ">>> Integrating Baseband Guard (BBG)..."
-          BBG_TMP="$(pwd)/../../bbg_src"
-          rm -rf "$BBG_TMP"
-          git clone --depth=1 https://github.com/vc-teahouse/Baseband-guard.git "$BBG_TMP"
-          BBG_SHA=$(git -C "$BBG_TMP" rev-parse --short=8 HEAD 2>/dev/null || echo "unknown")
-          BBG_REPO="https://github.com/vc-teahouse/Baseband-guard"
-          rm -rf "$BBG_TMP/.git"
-          rm -rf security/baseband-guard
-          cp -a "$BBG_TMP" security/baseband-guard
-          rm -rf "$BBG_TMP"
-
-          sed -i '/fetch --unshallow/d' security/baseband-guard/Makefile
-          sed -i "s|^REPO_LINK :=.*|REPO_LINK := ${BBG_REPO}|; s|^COMMIT_SHA :=.*|COMMIT_SHA := ${BBG_SHA}|" security/baseband-guard/Makefile
-
-          grep -q 'baseband-guard' security/Makefile || printf '\nobj-$(CONFIG_BBG) += baseband-guard/\n' >> security/Makefile
-          if ! grep -q 'security/baseband-guard/Kconfig' security/Kconfig; then
-            if grep -qE '^endmenu[[:space:]]*$' security/Kconfig; then
-              awk '{ a[NR]=$0 } END { last=0; for(i=1;i<=NR;i++) if(a[i] ~ /^endmenu[[:space:]]*$/) last=i; for(i=1;i<=NR;i++){ if(i==last) print "source \"security/baseband-guard/Kconfig\""; print a[i]; } }' security/Kconfig > security/Kconfig.tmp && mv security/Kconfig.tmp security/Kconfig
-            else
-              printf '\nsource "security/baseband-guard/Kconfig"\n' >> security/Kconfig
-            fi
-          fi
-          sed -i '/^[[:space:]]*config[[:space:]]\+LSM$/,/^[[:space:]]*help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
-          if grep -q '^CONFIG_LSM=' arch/arm64/configs/gki_defconfig; then
-            sed -i '/^CONFIG_LSM=/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ }' arch/arm64/configs/gki_defconfig
-          fi
-          echo "  -> Baseband Guard (${BBG_SHA}) integrated."
 
           if find . -name '*.rej' | grep -q .; then
             echo "[-] Unexpected .rej after CVE/BBRv3/NTSync:" >&2
@@ -884,7 +856,7 @@ jobs:
 
             git clone --depth=1 -b "$AK3_BRANCH" "$AK3_REPO" AnyKernel3-Builder
             rm -rf AnyKernel3-Builder/.git AnyKernel3-Builder/README.md AnyKernel3-Builder/*placeholder
-            cp -f out/Image AnyKernel3-Builder/
+            gzip -9 -c out/Image > AnyKernel3-Builder/Image.gz
             cp -r AnyKernel3-Builder/* out/final/
 
           else
@@ -895,7 +867,7 @@ jobs:
             # Generate the specific AK3 zip for inclusion in the artifact
             git clone --depth=1 -b "$AK3_BRANCH" "$AK3_REPO" AnyKernel3-Builder
             rm -rf AnyKernel3-Builder/.git AnyKernel3-Builder/README.md AnyKernel3-Builder/*placeholder
-            cp -f out/Image AnyKernel3-Builder/
+            gzip -9 -c out/Image > AnyKernel3-Builder/Image.gz
 
             # Zip the AK3 payload explicitly into out/final/ with root manager prepended
             cd AnyKernel3-Builder
